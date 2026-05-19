@@ -1,0 +1,105 @@
+# pharmaco
+
+Build a **3D consensus pharmacophore model** from the PDB structures of a
+target protein, using only free, open-source tools.
+
+Given a UniProt accession (or an explicit list of PDB ids), pharmaco mines
+the Protein Data Bank, aligns every structure into one frame, separates
+binding sites, extracts pharmacophore features from the bound ligands, and
+distills them into a consensus model ready for virtual screening.
+
+## Pipeline
+
+```
+query  ─▶ fetch ─▶ curate ─▶ align ─▶ sites ─▶ features ─▶ consensus ─▶ export
+```
+
+| Stage | What it does | Tools |
+|-------|--------------|-------|
+| `query`     | Search RCSB for X-ray structures of the target (≤ 3.0 Å) | biotite Search API |
+| `fetch`     | Download structure files + per-entry resolution | biotite, RCSB Data API |
+| `curate`    | Keep genuine drug-like ligands; drop ions/buffers/sugars | wwPDB CCD |
+| `align`     | Superpose all structures on matched C-alpha atoms | MDAnalysis |
+| `sites`     | Cluster ligand positions to separate pockets | scikit-learn DBSCAN |
+| `features`  | Re-perceive bond orders, extract donor/acceptor/aromatic/hydrophobe points | RDKit |
+| `consensus` | Cluster features per family, keep well-supported ones | scikit-learn |
+| `export`    | Write the model in 4 formats | — |
+
+Each stage reads and writes a shared `manifest.json` in the run directory,
+so a run is fully inspectable and can be resumed at any stage.
+
+## Install
+
+The structural stack (RDKit, MDAnalysis, biotite) installs most reliably
+from conda-forge:
+
+```bash
+conda env create -f environment.yml      # or: mamba env create -f environment.yml
+conda activate pharmaco
+```
+
+This also `pip install -e .`, providing the `pharmaco` command.
+
+## Usage
+
+```bash
+# Full pipeline from a UniProt accession
+pharmaco run --uniprot P00533
+
+# ... or from an explicit list of PDB ids
+pharmaco run --pdb 1M17,2ITY,3W2S
+
+# Run (or re-run) a single stage against an existing workspace
+pharmaco query  --uniprot P00533
+pharmaco align  --workdir runs/P00533
+pharmaco export --workdir runs/P00533
+
+# Use a tuned config
+pharmaco run --uniprot P00533 --config my-config.yaml
+```
+
+Outputs land in `runs/<target>/output/`:
+
+| File | Format |
+|------|--------|
+| `pharmacophore.json`        | Plain feature list (family, position, radius, support) |
+| `pharmacophore.pml`         | LigandScout-style pharmacophore XML |
+| `pharmacophore_pharm3d.pkl` | Pickled RDKit `Pharmacophore` object |
+| `view_pharmacophore.pml`    | PyMOL script — `pymol runs/<target>/output/view_pharmacophore.pml` |
+
+## Configuration
+
+Copy `config.yaml`, edit thresholds (resolution cutoff, clustering radii,
+support fraction, feature families), and pass it with `--config`.
+
+## Caveats — read before trusting the model
+
+These are intrinsic to ligand-based pharmacophore modeling, not bugs:
+
+- **`sites` is geometric, not biological.** DBSCAN finds spatial clusters of
+  ligands; it does not know which pocket is orthosteric. `target_site: auto`
+  picks the cluster containing the reference structure's ligand — override
+  with an explicit cluster id if that is wrong.
+- **Resolution ≤ 3.0 Å still admits coordinate error.** Ligand positions in
+  lower-resolution structures are less certain; feature positions inherit
+  that error. Each consensus feature records its support count so you can
+  judge reliability.
+- **Bond perception can fail.** If the CCD SMILES does not match the
+  deposited atoms (alt-locs, missing atoms), that ligand copy is skipped and
+  logged rather than guessed.
+- **Structures without a PDB-format file are skipped** (very large
+  assemblies). The pipeline logs each skip.
+
+## Tests
+
+```bash
+conda activate pharmaco
+pytest
+```
+
+## Acknowledgement
+
+The clustering and feature-extraction approach follows the open-source
+[TeachOpenCADD talktorial T009](https://projects.volkamerlab.org/teachopencadd/talktorials/T009_compound_ensemble_pharmacophores.html)
+(ligand-based ensemble pharmacophores); pharmaco adds robust RCSB querying,
+ligand curation and sequence-aware alignment QC around that core.
