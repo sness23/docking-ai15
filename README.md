@@ -11,19 +11,20 @@ distills them into a consensus model ready for virtual screening.
 ## Pipeline
 
 ```
-query  ─▶ fetch ─▶ curate ─▶ align ─▶ sites ─▶ features ─▶ consensus ─▶ export
+query → fetch → curate → align → sites → features → consensus → validate → export
 ```
 
 | Stage | What it does | Tools |
 |-------|--------------|-------|
 | `query`     | Search RCSB for X-ray structures of the target (≤ 3.0 Å) | biotite Search API |
-| `fetch`     | Download structure files + per-entry resolution | biotite, RCSB Data API |
+| `fetch`     | Download structures (PDB; mmCIF fallback) + resolution | biotite, RCSB Data API |
 | `curate`    | Keep genuine drug-like ligands; drop ions/buffers/sugars | wwPDB CCD |
-| `align`     | Superpose all structures on matched C-alpha atoms | MDAnalysis |
+| `align`     | Sequence-aware, identity-gated, **outlier-rejecting** core fit | biotite + MDAnalysis |
 | `sites`     | Cluster ligand positions to separate pockets | scikit-learn DBSCAN |
 | `features`  | Re-perceive bond orders, extract donor/acceptor/aromatic/hydrophobe points | RDKit |
-| `consensus` | Cluster features per family, keep well-supported ones | scikit-learn |
-| `export`    | Write the model in 4 formats | — |
+| `consensus` | Agglomerative per-family clustering, keep well-supported features | scikit-learn |
+| `validate`  | Leave-one-out recovery + actives-vs-decoys ROC AUC | scikit-learn |
+| `export`    | Write the model in 4 formats + a PyMOL view of the pocket | — |
 
 Each stage reads and writes a shared `manifest.json` in the run directory,
 so a run is fully inspectable and can be resumed at any stage.
@@ -62,10 +63,14 @@ Outputs land in `runs/<target>/output/`:
 
 | File | Format |
 |------|--------|
-| `pharmacophore.json`        | Plain feature list (family, position, radius, support) |
+| `pharmacophore.json`        | Feature list + run metadata + validation summary |
 | `pharmacophore.pml`         | LigandScout-style pharmacophore XML |
 | `pharmacophore_pharm3d.pkl` | Pickled RDKit `Pharmacophore` object |
-| `view_pharmacophore.pml`    | PyMOL script — `pymol runs/<target>/output/view_pharmacophore.pml` |
+| `view_pharmacophore.pml`    | PyMOL view — features in the reference pocket context |
+| `reference.pdb`             | Aligned reference structure (loaded by the PyMOL script) |
+
+Open the PyMOL view with `pymol runs/<target>/output/view_pharmacophore.pml` to
+see the pharmacophore spheres in the pocket, with binding-site residues as sticks.
 
 ## Configuration
 

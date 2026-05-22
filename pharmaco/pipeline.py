@@ -3,7 +3,18 @@
 import logging
 import time
 
-from . import STAGES, query, fetch, curate, align, sites, features, consensus, export
+from . import (
+    STAGES,
+    align,
+    consensus,
+    curate,
+    export,
+    features,
+    fetch,
+    query,
+    sites,
+    validate,
+)
 from .config import Config
 from .workspace import Workspace
 
@@ -17,6 +28,7 @@ STAGE_FUNCS = {
     "sites": sites.run,
     "features": features.run,
     "consensus": consensus.run,
+    "validate": validate.run,
     "export": export.run,
 }
 

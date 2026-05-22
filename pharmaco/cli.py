@@ -43,7 +43,7 @@ def _build_parser():
     add_common(query_p)
 
     for stage in ("fetch", "curate", "align", "sites", "features",
-                  "consensus", "export"):
+                  "consensus", "validate", "export"):
         sp = sub.add_parser(stage, help=f"stage: {stage} (resumes a run)")
         add_common(sp)
 

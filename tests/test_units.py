@@ -11,7 +11,7 @@ import os
 
 import pytest
 
-from pharmaco import consensus, curate, export
+from pharmaco import consensus, curate, export, validate
 from pharmaco.config import Config
 from pharmaco.data import NON_LIGAND_CODES
 from pharmaco.sites import _select_target
@@ -85,10 +85,10 @@ def _features_manifest(n_ligands=3):
     points = []
     for lig in range(n_ligands):
         points.append({"family": "Donor", "pos": [0.0, 0.0, 0.1 * lig],
-                        "instance_idx": lig})
+                        "instance_idx": lig, "in_site": True})
         points.append({"family": "Donor", "pos": [10.0, 10.0, 10.0 + 0.1 * lig],
-                        "instance_idx": lig})
-    return {"points": points, "n_ligands": n_ligands}
+                        "instance_idx": lig, "in_site": True})
+    return {"points": points, "n_site_ligands": n_ligands}
 
 
 def test_consensus_two_sites(tmp_path):
@@ -106,8 +106,11 @@ def test_consensus_drops_low_support(tmp_path):
     ws = Workspace(str(tmp_path / "run")).create()
     # one Donor seen by a single ligand out of five -> below 0.5 support
     manifest = {
-        "points": [{"family": "Donor", "pos": [0, 0, 0], "instance_idx": 0}],
-        "n_ligands": 5,
+        "points": [
+            {"family": "Donor", "pos": [0, 0, 0], "instance_idx": 0,
+             "in_site": True}
+        ],
+        "n_site_ligands": 5,
     }
     ws.set("features", manifest)
     with pytest.raises(RuntimeError):
@@ -146,6 +149,58 @@ def test_export_pymol(tmp_path):
     text = path.read_text()
     assert text.count("pseudoatom") == 2
     assert "color=blue" in text  # Donor
+    # without a reference, no protein-loading commands
+    assert "load " not in text
+    assert "select pocket" not in text
+
+
+def test_export_pymol_with_reference(tmp_path):
+    path = tmp_path / "v.pml"
+    export._write_pymol(_consensus_features(), str(path),
+                        reference_basename="reference.pdb")
+    text = path.read_text()
+    assert "load reference.pdb" in text
+    assert "show cartoon, ref" in text
+    assert "select pocket" in text
+
+
+# -------------------------------------------------------------------- validate
+def _consensus_feature(family, x, y, z, r=1.5, support=3):
+    return {"family": family, "x": x, "y": y, "z": z, "radius": r,
+            "support": support, "support_fraction": 1.0, "n_points": 3}
+
+
+def test_score_against_full_match():
+    feats = [_consensus_feature("Donor", 0, 0, 0)]
+    pts = [{"family": "Donor", "pos": [0.5, 0, 0]}]  # within 1.5 Å
+    assert validate._score_against(feats, pts) == 1.0
+
+
+def test_score_against_no_match_wrong_family():
+    feats = [_consensus_feature("Donor", 0, 0, 0)]
+    pts = [{"family": "Acceptor", "pos": [0, 0, 0]}]
+    assert validate._score_against(feats, pts) == 0.0
+
+
+def test_score_against_no_match_out_of_radius():
+    feats = [_consensus_feature("Donor", 0, 0, 0, r=1.0)]
+    pts = [{"family": "Donor", "pos": [5, 0, 0]}]
+    assert validate._score_against(feats, pts) == 0.0
+
+
+def test_score_against_partial():
+    feats = [_consensus_feature("Donor", 0, 0, 0),
+             _consensus_feature("Acceptor", 10, 0, 0)]
+    pts = [{"family": "Donor", "pos": [0, 0, 0]}]  # matches feat 1, not 2
+    assert validate._score_against(feats, pts) == 0.5
+
+
+def test_verdict_text():
+    assert "strong" in validate._verdict(0.85, 0.9)
+    assert "weak" in validate._verdict(0.3, 0.5)
+    assert "moderate" in validate._verdict(0.6, 0.65)
+    # AUC-less path still produces a verdict
+    assert "self-consistency" in validate._verdict(0.7, None)
 
 
 # ------------------------------------------------------------------ workspace

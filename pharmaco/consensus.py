@@ -10,6 +10,9 @@ The default clustering is agglomerative with complete linkage and a
 diameter cap: it produces compact, well-separated feature points. DBSCAN is
 offered too but single-linkage *chains* dense feature points into one fuzzy
 blob per family, which is not a usable screening pharmacophore.
+
+``build_consensus`` is the pure, reusable core — the validation stage calls
+it repeatedly to rebuild the model with one ligand left out.
 """
 
 import logging
@@ -53,11 +56,9 @@ def _cluster(coords, cfg, n_ligands):
     ).fit_predict(coords)
 
 
-def run(ws: Workspace, cfg: Config):
-    """Build the consensus feature list and store it on the manifest."""
-    feature_data = ws.require("features")
-    points = feature_data["points"]
-    n_ligands = max(feature_data["n_ligands"], 1)
+def build_consensus(points, n_ligands, cfg: Config):
+    """Cluster feature ``points`` into a consensus feature list (pure)."""
+    n_ligands = max(n_ligands, 1)
     min_support = cfg.consensus.min_support_fraction * n_ligands
 
     by_family = {}
@@ -96,13 +97,23 @@ def run(ws: Workspace, cfg: Config):
                 }
             )
 
+    consensus.sort(key=lambda f: (f["family"], -f["support"]))
+    return consensus
+
+
+def run(ws: Workspace, cfg: Config):
+    """Build the consensus feature list and store it on the manifest."""
+    feature_data = ws.require("features")
+    site_points = [p for p in feature_data["points"] if p["in_site"]]
+    n_ligands = feature_data["n_site_ligands"]
+
+    consensus = build_consensus(site_points, n_ligands, cfg)
     if not consensus:
         raise RuntimeError(
             "No feature reached the support threshold. Lower "
             "consensus.min_support_fraction or check feature extraction."
         )
 
-    consensus.sort(key=lambda f: (f["family"], -f["support"]))
     result = {
         "features": consensus,
         "n_features": len(consensus),

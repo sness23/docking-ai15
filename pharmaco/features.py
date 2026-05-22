@@ -1,10 +1,14 @@
-"""Stage 6 — extract 3D pharmacophore features from the site ligands.
+"""Stage 6 — extract 3D pharmacophore features from the ligands.
 
-For each ligand copy in the chosen site the deposited coordinates are
-combined with the CCD reference SMILES: PDB files carry no reliable bond
-orders, so ``AssignBondOrdersFromTemplate`` re-perceives them. RDKit's
-feature factory then maps interaction points (donors, acceptors, aromatics,
-hydrophobes) onto the real bound pose.
+For each ligand copy the deposited coordinates are combined with the CCD
+reference SMILES: PDB files carry no reliable bond orders, so
+``AssignBondOrdersFromTemplate`` re-perceives them. RDKit's feature factory
+then maps interaction points (donors, acceptors, aromatics, hydrophobes)
+onto the real bound pose.
+
+Features are extracted for *every* ligand copy, each point tagged with
+whether its copy lies in the chosen site. The consensus stage uses the
+in-site points; the validation stage uses the off-site points as decoys.
 """
 
 import logging
@@ -53,9 +57,52 @@ def _ligand_mol(pdb_path, smiles):
     return mol
 
 
+def _extract(inst, universes, ws, aligned, smiles, factory, families):
+    """Return the pharmacophore feature points of one ligand copy, or None."""
+    pdb_id = inst["pdb_id"]
+    if pdb_id not in universes:
+        from MDAnalysis import Universe
+
+        universes[pdb_id] = Universe(
+            os.path.join(ws.path, aligned[pdb_id]["path"])
+        )
+    sel = (
+        f"resname {inst['resname']} and resid {inst['resid']} "
+        f"and segid {inst['segid']}"
+    )
+    ag = universes[pdb_id].select_atoms(sel)
+    if len(ag) == 0:
+        return None
+    lig_path = os.path.join(
+        ws.ligands_dir, f"{pdb_id}_{inst['resname']}_{inst['resid']}.pdb"
+    )
+    ag.write(lig_path)
+
+    mol = _ligand_mol(lig_path, smiles)
+    if mol is None:
+        return None
+
+    points = []
+    for feat in factory.GetFeaturesForMol(mol):
+        family = feat.GetFamily()
+        if family not in families:
+            continue
+        pos = feat.GetPos()
+        points.append(
+            {
+                "family": family,
+                "type": feat.GetType(),
+                "pos": [round(pos.x, 3), round(pos.y, 3), round(pos.z, 3)],
+                "instance_idx": inst["idx"],
+                "pdb_id": pdb_id,
+                "resname": inst["resname"],
+            }
+        )
+    return points
+
+
 def run(ws: Workspace, cfg: Config):
-    """Collect pharmacophore feature points from every site ligand."""
-    from MDAnalysis import Universe
+    """Collect pharmacophore feature points from every ligand copy."""
     import warnings
 
     warnings.filterwarnings("ignore", category=UserWarning, module="MDAnalysis")
@@ -63,68 +110,39 @@ def run(ws: Workspace, cfg: Config):
     sites = ws.require("sites")
     ligand_info = ws.require("curate")["ligands"]
     aligned = ws.require("align")["aligned"]
-    instances = {i["idx"]: i for i in sites["instances"]}
+    site_set = set(sites["site_instances"])
 
     factory = _feature_factory(cfg.features.fdef)
     families = set(cfg.features.families)
 
     points = []
-    n_ok, n_failed = 0, 0
+    n_site, n_decoy, n_failed = 0, 0, 0
     universes = {}
 
-    for idx in sites["site_instances"]:
-        inst = instances[idx]
-        pdb_id = inst["pdb_id"]
+    for inst in sites["instances"]:
+        in_site = inst["idx"] in site_set
         smiles = ligand_info.get(inst["resname"], {}).get("smiles")
-        if not smiles:
-            n_failed += 1
-            continue
-
-        # Extract just this ligand copy to its own PDB file.
-        if pdb_id not in universes:
-            universes[pdb_id] = Universe(
-                os.path.join(ws.path, aligned[pdb_id]["path"])
+        extracted = None
+        if smiles:
+            extracted = _extract(
+                inst, universes, ws, aligned, smiles, factory, families
             )
-        sel = (
-            f"resname {inst['resname']} and resid {inst['resid']} "
-            f"and segid {inst['segid']}"
-        )
-        ag = universes[pdb_id].select_atoms(sel)
-        if len(ag) == 0:
-            n_failed += 1
-            continue
-        lig_path = os.path.join(
-            ws.ligands_dir, f"{pdb_id}_{inst['resname']}_{inst['resid']}.pdb"
-        )
-        ag.write(lig_path)
-
-        mol = _ligand_mol(lig_path, smiles)
-        if mol is None:
+        if extracted is None:
             log.warning(
                 "feature perception failed for %s %s%d — skipped.",
-                pdb_id, inst["resname"], inst["resid"],
+                inst["pdb_id"], inst["resname"], inst["resid"],
             )
             n_failed += 1
             continue
+        for p in extracted:
+            p["in_site"] = in_site
+        points.extend(extracted)
+        if in_site:
+            n_site += 1
+        else:
+            n_decoy += 1
 
-        for feat in factory.GetFeaturesForMol(mol):
-            family = feat.GetFamily()
-            if family not in families:
-                continue
-            pos = feat.GetPos()
-            points.append(
-                {
-                    "family": family,
-                    "type": feat.GetType(),
-                    "pos": [round(pos.x, 3), round(pos.y, 3), round(pos.z, 3)],
-                    "instance_idx": idx,
-                    "pdb_id": pdb_id,
-                    "resname": inst["resname"],
-                }
-            )
-        n_ok += 1
-
-    if n_ok == 0:
+    if n_site == 0:
         raise RuntimeError(
             "No site ligand yielded features — bond perception failed for "
             "all copies. Check the curated SMILES."
@@ -134,13 +152,15 @@ def run(ws: Workspace, cfg: Config):
     result = {
         "points": points,
         "n_points": len(points),
-        "n_ligands": n_ok,
+        "n_site_ligands": n_site,
+        "n_decoy_ligands": n_decoy,
         "n_failed": n_failed,
         "families_present": families_present,
     }
     ws.set("features", result)
     log.info(
-        "features: %d point(s) from %d ligand(s) (%d failed); families: %s",
-        len(points), n_ok, n_failed, ", ".join(families_present),
+        "features: %d point(s); %d site ligand(s), %d off-site, %d failed; "
+        "families: %s",
+        len(points), n_site, n_decoy, n_failed, ", ".join(families_present),
     )
     return result

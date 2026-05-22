@@ -1,16 +1,20 @@
-"""Stage 8 — write the consensus pharmacophore in several formats.
+"""Stage 9 — write the consensus pharmacophore in several formats.
 
-Four artifacts are produced:
+Five artifacts are produced:
   * ``pharmacophore.json``        — plain, inspectable feature list
   * ``pharmacophore.pml``         — LigandScout-style pharmacophore XML
   * ``pharmacophore_pharm3d.pkl`` — pickled RDKit ``Pharmacophore`` object
-  * ``view_pharmacophore.pml``    — PyMOL script of labelled pseudoatoms
+  * ``view_pharmacophore.pml``    — PyMOL script — features in context of
+                                    the reference protein and its pocket
+  * ``reference.pdb``             — copy of the aligned reference structure,
+                                    loaded by the PyMOL script
 """
 
 import json
 import logging
 import os
 import pickle
+import shutil
 
 from .config import Config
 from .data import FAMILY_CODE, FAMILY_COLOR
@@ -71,12 +75,26 @@ def _write_pharm3d(features, path):
         pickle.dump(pcophore, fh)
 
 
-def _write_pymol(features, path):
-    """Write a PyMOL command script drawing each feature as a sphere."""
+def _write_pymol(features, path, reference_basename=None):
+    """Write a PyMOL command script showing features in the pocket context.
+
+    If ``reference_basename`` is given, the script also loads that protein
+    (sitting next to it in the output directory), draws it as cartoon, and
+    highlights the binding-site residues — letting PyMOL compute the
+    pocket from "any protein residue within 5 Å of a feature sphere".
+    """
     lines = [
-        "# pharmaco consensus pharmacophore — open with: pymol view_pharmacophore.pml",
+        "# pharmaco consensus pharmacophore",
+        "# open with: pymol view_pharmacophore.pml",
         "bg_color white",
     ]
+    if reference_basename:
+        lines += [
+            f"load {reference_basename}, ref",
+            "hide everything, ref",
+            "show cartoon, ref",
+            "color grey80, ref",
+        ]
     for i, f in enumerate(features):
         code = FAMILY_CODE.get(f["family"], "H")
         color = FAMILY_COLOR.get(f["family"], "grey")
@@ -90,8 +108,17 @@ def _write_pymol(features, path):
         "show spheres, phar_*",
         "set sphere_scale, 1.0, phar_*",
         "set sphere_transparency, 0.4, phar_*",
-        "set label_size, 16",
-        "zoom phar_*",
+    ]
+    if reference_basename:
+        lines += [
+            "select pocket, byres (ref and polymer within 5 of phar_*)",
+            "show sticks, pocket and (not name N+C+O or resn PRO)",
+            "color cyan, pocket and elem C",
+            "hide sticks, hydro",
+        ]
+    lines += [
+        "set label_size, 14",
+        "zoom phar_*, 5",
     ]
     with open(path, "w") as fh:
         fh.write("\n".join(lines) + "\n")
@@ -112,6 +139,13 @@ def run(ws: Workspace, cfg: Config):
         "reference_structure": ws.get("align", {}).get("reference"),
         "consensus_method": consensus["method"],
     }
+    val = ws.get("validate")
+    if val:
+        meta["validation"] = {
+            "loo_mean_recovery": val.get("loo_mean_recovery"),
+            "discrimination": val.get("discrimination"),
+            "verdict": val.get("verdict"),
+        }
 
     out = ws.output_dir
     paths = {
@@ -121,9 +155,21 @@ def run(ws: Workspace, cfg: Config):
         "pymol": os.path.join(out, "view_pharmacophore.pml"),
     }
 
+    # Drop a copy of the reference structure next to the PyMOL script so
+    # the script's `load reference.pdb` resolves wherever the user runs it.
+    ref_basename = None
+    reference = ws.get("align", {}).get("reference")
+    if reference:
+        src = ws.get("align")["aligned"].get(reference, {}).get("path")
+        if src:
+            ref_dest = os.path.join(out, "reference.pdb")
+            shutil.copyfile(os.path.join(ws.path, src), ref_dest)
+            paths["reference"] = ref_dest
+            ref_basename = "reference.pdb"
+
     _write_json(features, meta, paths["json"])
     _write_ligandscout(features, name, paths["ligandscout_pml"])
-    _write_pymol(features, paths["pymol"])
+    _write_pymol(features, paths["pymol"], reference_basename=ref_basename)
     try:
         _write_pharm3d(features, paths["rdkit_pharm3d"])
     except Exception as exc:  # non-fatal: the other three still land
